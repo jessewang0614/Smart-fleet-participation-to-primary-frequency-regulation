@@ -3,6 +3,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 import os
 from src.simulation_core import SimulationCore
+from src.data_loader import load_fcr_price_data
 from scipy.interpolate import interp1d
 
 # Constants
@@ -132,7 +133,7 @@ def generate_report_data():
     target_eta_val = eta_avg_uniform + 0.9 * (eta_smart_inf - eta_avg_uniform)
 
     # Dense N values for accurate N0
-    n_values = sorted(list(set([1, 2, 3, 4, 5, 10, 20, 30, 50, 75, 100, 150, 200, 300, 500])))
+    n_values = list(range(1, 301))
     eta_smart_vals = []
 
     p_req_total_pu = y_red # p.u. of P_bid_total
@@ -327,9 +328,6 @@ def generate_report_data():
     print("--- Part 4: Economics ---")
 
     # Q11: Revenue (Calculated for Full Month of January)
-    # Price: 18.0 EUR/MW/h (Placeholder for real data from regelleistung.net)
-    PRICE_EUR_MW_H = 18.0
-
     try:
         # Filter for Jan 2021 from loaded CSVs
         # Ensure index is datetime
@@ -341,20 +339,28 @@ def generate_report_data():
         avail_jan_1h = csv_1h.loc['2021-01-01':'2021-01-31', 'N_avail']
         avail_jan_4h = csv_4h.loc['2021-01-01':'2021-01-31', 'N_avail']
 
-        # P_BID per car = 7/1.1 kW = 0.00636 MW
+        price_df = load_fcr_price_data()
+        price_series = price_df['price_eur_per_mw_h']
+        price_jan = price_series.loc['2021-01-01':'2021-01-31']
+
         p_bid_mw = sim.P_BID / 1000.0
 
-        # Determine frequency of CSV (usually hourly)
-        dt_rev = 1.0 # Default 1h
-        if len(avail_jan_1h) > 0:
-            if pd.infer_freq(avail_jan_1h.index) == 'T' or (avail_jan_1h.index[1] - avail_jan_1h.index[0]).seconds == 60:
-                dt_rev = 1.0/60.0
+        def calc_revenue(avail_series, price_series):
+            price_aligned = price_series.reindex(avail_series.index, method='ffill')
+            freq_str = pd.infer_freq(avail_series.index)
+            if freq_str == 'h' or 'h' in str(freq_str).lower():
+                dt_rev = 1.0
+            elif '4h' in str(freq_str).lower():
+                dt_rev = 4.0
+            else:
+                dt_rev = (avail_series.index[1] - avail_series.index[0]).total_seconds() / 3600.0
+            return np.sum(avail_series * p_bid_mw * price_aligned * dt_rev)
 
-        rev_1h_total = np.sum(avail_jan_1h * p_bid_mw * PRICE_EUR_MW_H * dt_rev)
-        rev_4h_total = np.sum(avail_jan_4h * p_bid_mw * PRICE_EUR_MW_H * dt_rev)
+        rev_1h_total = calc_revenue(avail_jan_1h, price_jan)
+        rev_4h_total = calc_revenue(avail_jan_4h, price_jan)
 
         print(f"Q11: Revenue Calculation (Jan 2021 Full Month)")
-        print(f"  Price Used: {PRICE_EUR_MW_H} EUR/MW/h (Replace with regelleistung.net data)")
+        print("  Price Used: regelleistung.net monthly data (see data/fcr_price_2021_01.csv)")
         print(f"  Total Revenue (1h): {rev_1h_total:.2f} EUR")
         print(f"  Revenue per EV (1h): {rev_1h_total / sim.n_cars:.2f} EUR/EV")
         print(f"  Revenue per EV (4h): {rev_4h_total / sim.n_cars:.2f} EUR/EV")
@@ -372,19 +378,21 @@ def generate_report_data():
 
     mean_abs_y = np.mean(np.abs(y_red)) # From 5-day sim
 
-    # Total Energy Throughput per EV (Jan)
-    # P_bid * Mean(|y_red|) * Hours_Jan
     hours_in_jan = 31 * 24
     e_thru_jan_kwh = sim.P_BID * mean_abs_y * hours_in_jan
 
-    # Virtual Distance (Use 0.2 kWh/km per Q13 requirement)
     CONS_VIRT = 0.2
-    virt_km_jan = e_thru_jan_kwh / CONS_VIRT
+    avg_avail_fraction_1h = avail_jan_1h.mean().item() / sim.n_cars
+    avg_avail_fraction_4h = avail_jan_4h.mean().item() / sim.n_cars
 
-    print(f"Q12: Virtual Mileage (Jan Est)")
+    virt_km_jan_1h = (e_thru_jan_kwh * avg_avail_fraction_1h) / CONS_VIRT
+    virt_km_jan_4h = (e_thru_jan_kwh * avg_avail_fraction_4h) / CONS_VIRT
+
+    print("Q12: Virtual Mileage (Jan Est)")
     print(f"  Mean |y_red|: {mean_abs_y:.4f} p.u.")
     print(f"  Energy Throughput: {e_thru_jan_kwh:.2f} kWh/EV")
-    print(f"  Virtual Distance: {virt_km_jan:.2f} km/EV")
+    print(f"  Virtual Distance (1h): {virt_km_jan_1h:.2f} km/EV")
+    print(f"  Virtual Distance (4h): {virt_km_jan_4h:.2f} km/EV")
 
     # Q13: Residual Value Loss & Net Revenue
     try:
@@ -396,17 +404,24 @@ def generate_report_data():
         # Calculate Loss for a typical EV (e.g. at 50,000 km start)
         start_km = 50000.0
         v_start = res_func(start_km)
-        v_end = res_func(start_km + virt_km_jan)
+        v_end_1h = res_func(start_km + virt_km_jan_1h)
+        v_end_4h = res_func(start_km + virt_km_jan_4h)
 
-        loss_val = v_start - v_end
+        loss_val_1h = v_start - v_end_1h
+        loss_val_4h = v_start - v_end_4h
 
-        net_rev = rev_per_ev_jan - loss_val
-        reduction_pct = (loss_val / rev_per_ev_jan) * 100.0 if rev_per_ev_jan > 0 else 0.0
+        net_rev_1h = rev_per_ev_jan - loss_val_1h
+        net_rev_4h = (rev_4h_total / sim.n_cars) - loss_val_4h
+        reduction_pct_1h = (loss_val_1h / rev_per_ev_jan) * 100.0 if rev_per_ev_jan > 0 else 0.0
+        reduction_pct_4h = (loss_val_4h / (rev_4h_total / sim.n_cars)) * 100.0 if rev_4h_total > 0 else 0.0
 
         print(f"Q13: Residual Value Impact (at {start_km}km)")
-        print(f"  Residual Loss: {loss_val:.2f} EUR/EV")
-        print(f"  Net Revenue: {net_rev:.2f} EUR/EV")
-        print(f"  Reduction: {reduction_pct:.1f}%")
+        print(f"  Residual Loss (1h): {loss_val_1h:.2f} EUR/EV")
+        print(f"  Residual Loss (4h): {loss_val_4h:.2f} EUR/EV")
+        print(f"  Net Revenue (1h): {net_rev_1h:.2f} EUR/EV")
+        print(f"  Net Revenue (4h): {net_rev_4h:.2f} EUR/EV")
+        print(f"  Reduction (1h): {reduction_pct_1h:.1f}%")
+        print(f"  Reduction (4h): {reduction_pct_4h:.1f}%")
 
     except Exception as e:
         print(f"Residual Value Calc Failed: {e}")

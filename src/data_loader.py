@@ -50,3 +50,28 @@ def load_residual_value_data(filepath='data/residual_value.csv'):
     except:
         df = pd.read_csv(filepath, sep=';', encoding='utf-8')
     return df
+
+def load_fcr_price_data(filepath='data/fcr_price_2021_01.csv'):
+    """
+    Loads monthly FCR price data (EUR/MW/h).
+    Expects a datetime index and a column named 'price_eur_per_mw_h' or similar.
+    """
+    if not os.path.exists(filepath):
+        raise FileNotFoundError(f"FCR price file not found: {filepath}")
+
+    df = pd.read_csv(filepath, parse_dates=[0], index_col=0)
+    # Normalize column name
+    col_candidates = [
+        'price_eur_per_mw_h',
+        'price_eur_mw_h',
+        'price_eur_per_mw',
+        'price'
+    ]
+    for col in col_candidates:
+        if col in df.columns:
+            df = df.rename(columns={col: 'price_eur_per_mw_h'})
+            break
+    if 'price_eur_per_mw_h' not in df.columns:
+        raise ValueError("FCR price file missing 'price_eur_per_mw_h' column.")
+
+    return df

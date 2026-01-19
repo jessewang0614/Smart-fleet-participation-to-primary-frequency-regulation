@@ -2,7 +2,7 @@ import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 import os
-from src.data_loader import load_grid_data, load_residual_value_data, load_driving_data
+from src.data_loader import load_grid_data, load_residual_value_data, load_driving_data, load_fcr_price_data
 
 def run_economics(output_dir='images'):
     if not os.path.exists(output_dir):
@@ -19,7 +19,6 @@ def run_economics(output_dir='images'):
     total_evs = driving_df['ID'].nunique()
 
     # Parameters
-    FCR_PRICE = 18.0 # EUR/MW/h
     P_MAX = 7.0
     FCR_GAIN = 1.1
     P_BID_CAR = P_MAX / FCR_GAIN # kW
@@ -77,31 +76,37 @@ def run_economics(output_dir='images'):
     avail_4h_jan = avail_4h.loc[sim_start:sim_end]
 
     # Helper to calc revenue
-    def calc_monthly_revenue(avail_series):
-        # Revenue = Sum(N_avail_i * P_bid_car_MW * Price * 1h)
-        # Avail series is hourly or 4-hourly.
-        # We can just sum (N * dt_hours).
-        # Be careful with 4h series: each point represents 4 hours?
-        # If sampled at 4h freq, yes.
-        # Check resampling: `resample('4h').min()` creates timestamps 00, 04, 08...
-        # So each value applies for 4 hours.
+    def calc_monthly_revenue(avail_series, price_series):
+        # Revenue = Sum(N_avail_i * P_bid_car_MW * Price * dt_hours)
+        # Align price to availability timestamps.
+        if not isinstance(price_series.index, pd.DatetimeIndex):
+            price_series.index = pd.to_datetime(price_series.index)
 
-        # Check frequency
+        price_aligned = price_series.reindex(avail_series.index, method='ffill')
+
         freq_str = pd.infer_freq(avail_series.index)
         if freq_str == 'h' or 'h' in str(freq_str).lower():
             dt = 1.0
         elif '4h' in str(freq_str).lower():
             dt = 4.0
         else:
-            # Fallback
             diff = (avail_series.index[1] - avail_series.index[0]).total_seconds() / 3600.0
             dt = diff
 
-        revenue = np.sum(avail_series.values * (P_BID_CAR / 1000.0) * FCR_PRICE * dt)
+        revenue = np.sum(avail_series.values * (P_BID_CAR / 1000.0) * price_aligned.values * dt)
         return revenue
 
-    rev_1h = calc_monthly_revenue(avail_1h_jan)
-    rev_4h = calc_monthly_revenue(avail_4h_jan)
+    try:
+        price_df = load_fcr_price_data()
+        price_series = price_df['price_eur_per_mw_h']
+        price_jan = price_series.loc[sim_start:sim_end]
+        rev_1h = calc_monthly_revenue(avail_1h_jan, price_jan)
+        rev_4h = calc_monthly_revenue(avail_4h_jan, price_jan)
+    except Exception as exc:
+        raise RuntimeError(
+            "Missing FCR price data. Please provide data/fcr_price_2021_01.csv "
+            "with a 'price_eur_per_mw_h' column from regelleistung.net."
+        ) from exc
 
     # Per EV
     rev_1h_per_ev = rev_1h / total_evs
@@ -112,7 +117,7 @@ def run_economics(output_dir='images'):
     # P(t) = P_bid * y_red(t)
     # y_red = 5 * f_dev
 
-    y_red = 5.0 * f_dev
+    y_red = np.clip(5.0 * f_dev, -1.0, 1.0)
     # Integral |y_red| dt (in hours)
     # Grid data is 1 month.
     dt_grid_hours = (f_dev.index[1] - f_dev.index[0]).total_seconds() / 3600.0
@@ -131,38 +136,42 @@ def run_economics(output_dir='images'):
 
     # Average Availability per car
     # u_avg = (Sum N_avail) / (Total_EVs * Total_Hours)
-    # Total Hours in Jan = 744.
-    hours_in_month = 31 * 24
-    avg_avail_fraction = avail_1h_jan.mean().item() / total_evs # avail_1h_jan.mean() is average N
-    # Actually simpler: Average N connected = X. Total fleet = Y.
-    # Average duty cycle = X/Y.
+    avg_avail_fraction_1h = avail_1h_jan.mean().item() / total_evs
+    avg_avail_fraction_4h = avail_4h_jan.mean().item() / total_evs
 
-    avg_virtual_mileage = (throughput_per_bid_kw * avg_avail_fraction) / C_CONS
+    avg_virtual_mileage_1h = (throughput_per_bid_kw * avg_avail_fraction_1h) / C_CONS
+    avg_virtual_mileage_4h = (throughput_per_bid_kw * avg_avail_fraction_4h) / C_CONS
 
     # --- Q13: Residual Value Loss ---
     # Base Mileages
     base_km = np.arange(5000, 80000, 5000)
 
-    losses = []
-    net_revenues = []
-
-    # We use 1H revenue as baseline? Or 4H?
-    # Usually 4H is more realistic (market blocks).
-    # Let's use 4H Revenue per EV.
-    base_revenue = rev_4h_per_ev
+    losses_1h = []
+    losses_4h = []
+    net_revenues_1h = []
+    net_revenues_4h = []
 
     for km in base_km:
         val_base = res_func(km)
-        val_new = res_func(km + avg_virtual_mileage)
-        loss = val_base - val_new
-        losses.append(loss)
-        net_revenues.append(base_revenue - loss)
+
+        val_new_1h = res_func(km + avg_virtual_mileage_1h)
+        loss_1h = val_base - val_new_1h
+        losses_1h.append(loss_1h)
+        net_revenues_1h.append(rev_1h_per_ev - loss_1h)
+
+        val_new_4h = res_func(km + avg_virtual_mileage_4h)
+        loss_4h = val_base - val_new_4h
+        losses_4h.append(loss_4h)
+        net_revenues_4h.append(rev_4h_per_ev - loss_4h)
 
     # Plot
     plt.figure(figsize=(10, 6))
-    plt.plot(base_km, losses, marker='o', label='Resale Value Loss')
-    plt.plot(base_km, net_revenues, marker='s', label='Net FCR Revenue (4h)')
-    plt.axhline(base_revenue, color='g', linestyle='--', label='Gross Revenue')
+    plt.plot(base_km, losses_1h, marker='o', label='Resale Value Loss (1h)')
+    plt.plot(base_km, losses_4h, marker='o', linestyle='--', label='Resale Value Loss (4h)')
+    plt.plot(base_km, net_revenues_1h, marker='s', label='Net FCR Revenue (1h)')
+    plt.plot(base_km, net_revenues_4h, marker='s', linestyle='--', label='Net FCR Revenue (4h)')
+    plt.axhline(rev_1h_per_ev, color='g', linestyle='--', label='Gross Revenue (1h)')
+    plt.axhline(rev_4h_per_ev, color='g', linestyle=':', label='Gross Revenue (4h)')
     plt.xlabel("Annual Mileage (km)")
     plt.ylabel("EUR / EV / Month") # Wait, Loss is Lump Sum or Rate?
     # Resale Value is total asset value.
@@ -179,9 +188,12 @@ def run_economics(output_dir='images'):
     return {
         'q11_rev_1h': rev_1h_per_ev,
         'q11_rev_4h': rev_4h_per_ev,
-        'q12_virt_km': avg_virtual_mileage,
-        'q13_avg_loss_5k': losses[0],
-        'q13_net_5k': net_revenues[0]
+        'q12_virt_km_1h': avg_virtual_mileage_1h,
+        'q12_virt_km_4h': avg_virtual_mileage_4h,
+        'q13_avg_loss_5k_1h': losses_1h[0],
+        'q13_avg_loss_5k_4h': losses_4h[0],
+        'q13_net_5k_1h': net_revenues_1h[0],
+        'q13_net_5k_4h': net_revenues_4h[0]
     }
 
 if __name__ == "__main__":

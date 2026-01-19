@@ -96,12 +96,17 @@ def process_behavior(output_dir='images'):
 
     full_idx = pd.date_range(start=min_time.floor('h'), end=max_time.ceil('h'), freq='1min')
 
+    # Fix boundary condition: estimate availability at the first timestamp
+    start_time = full_idx[0]
+    initial_available = ((ac_sessions['STOP'] <= start_time) & (ac_sessions['NEXT_START'] > start_time)).sum()
+
     # Forward fill availability
     # We use `asof` logic or reindex+ffill
     # Remove duplicates in events time to avoid reindex error
     events_unique = events.drop_duplicates('time', keep='last').set_index('time')
 
-    avail_series = events_unique['N_avail'].reindex(full_idx, method='ffill').fillna(0)
+    avail_series = events_unique['N_avail'].reindex(full_idx, method='ffill')
+    avail_series = avail_series.fillna(initial_available)
 
     # 1-Hour Blocks (Min)
     # Resample 1h, min

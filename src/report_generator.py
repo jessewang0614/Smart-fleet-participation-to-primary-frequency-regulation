@@ -128,12 +128,15 @@ def generate_report():
     md += f"- 4-Hour Blocks: {res_q11_q13['q11_rev_4h']:.2f} EUR/EV\n\n"
 
     md += "**Q12: Virtual Mileage**\n"
-    md += f"- Average Virtual Mileage: {res_q11_q13['q12_virt_km']:.2f} km/month\n\n"
+    md += f"- Average Virtual Mileage (1h): {res_q11_q13['q12_virt_km_1h']:.2f} km/month\n"
+    md += f"- Average Virtual Mileage (4h): {res_q11_q13['q12_virt_km_4h']:.2f} km/month\n\n"
 
     md += "**Q13: Residual Value Loss**\n"
     md += "![Q13 Economics](images/q13_economics.png)\n"
-    md += f"- Est. Loss (at 5k base): {res_q11_q13['q13_avg_loss_5k']:.2f} EUR/month\n"
-    md += f"- Net Revenue (4h, 5k base): {res_q11_q13['q13_net_5k']:.2f} EUR/month\n\n"
+    md += f"- Est. Loss (1h, 5k base): {res_q11_q13['q13_avg_loss_5k_1h']:.2f} EUR/month\n"
+    md += f"- Est. Loss (4h, 5k base): {res_q11_q13['q13_avg_loss_5k_4h']:.2f} EUR/month\n"
+    md += f"- Net Revenue (1h, 5k base): {res_q11_q13['q13_net_5k_1h']:.2f} EUR/month\n"
+    md += f"- Net Revenue (4h, 5k base): {res_q11_q13['q13_net_5k_4h']:.2f} EUR/month\n\n"
 
     # Part 5 & 6
     md += "## Part 5 & 6: Simulation & Aging\n"

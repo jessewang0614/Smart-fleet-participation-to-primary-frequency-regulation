@@ -12,8 +12,8 @@ def run_q1_q4_analysis(output_dir='images'):
     f_dev = load_grid_data()
 
     # --- Q1: Reduced Regulating Power ---
-    # y_red = 5 * (f - 50) = 5 * f_dev
-    y_red = 5.0 * f_dev
+    # y_red = 5 * (f - 50) = 5 * f_dev, clipped to +/-1 (full activation at 0.2 Hz)
+    y_red = np.clip(5.0 * f_dev, -1.0, 1.0)
 
     plt.figure(figsize=(10, 6))
     y_red.hist(bins=100, density=True, alpha=0.7, color='blue')
